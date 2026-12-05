@@ -1,0 +1,66 @@
+# Copyright 2026 Aerium Browser
+# SPDX-License-Identifier: GPL-3.0-only
+
+SCRIPT_DIR=$(realpath "$(dirname "$0")")
+export SCRIPT_DIR
+
+set_keys() {
+    local dir="$SCRIPT_DIR/keys"
+    mkdir -p "$dir"
+    if [ "${KRIBO_EPHEMERAL_SIGNING:-0}" = 1 ] && [ -z "${LOCAL_TEST_JKS:-}" ] && [ -z "${STORE_TEST_JKS:-}" ]; then
+        # Only for a disposable test APK. A new key cannot update old APKs.
+        (
+            umask 077
+            password=$(openssl rand -hex 24)
+            keytool -genkeypair -keystore "$dir/test.jks" -storetype JKS \
+                -storepass "$password" -keypass "$password" -alias kribo-test \
+                -keyalg RSA -keysize 3072 -validity 365 \
+                -dname "CN=Kribo disposable test" -noprompt
+            printf 'keyAlias=kribo-test\nstorePassword=%s\nkeyPassword=%s\n' "$password" "$password" > "$dir/local.properties"
+        ) || exit 1
+        return
+    fi
+    if [ -z "${LOCAL_TEST_JKS:-}" ] || [ -z "${STORE_TEST_JKS:-}" ]; then
+        echo "Missing signing secrets" >&2
+        exit 1
+    fi
+    printf '%s' "$LOCAL_TEST_JKS" | base64 -d > "$dir/local.properties"
+    printf '%s' "$STORE_TEST_JKS" | base64 -d > "$dir/test.jks"
+    unset LOCAL_TEST_JKS STORE_TEST_JKS
+}
+
+sign_apk() {
+    local signer
+    signer=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1)
+    if [ -z "$signer" ]; then
+        echo "[aerium] FATAL: apksigner not found under $ANDROID_HOME/build-tools" >&2
+        exit 1
+    fi
+    (
+        set -a
+        . "$SCRIPT_DIR/keys/local.properties"
+        "$signer" sign --ks "$SCRIPT_DIR/keys/test.jks" --ks-key-alias "$keyAlias" \
+            --ks-pass "pass:$storePassword" --key-pass "pass:$keyPassword" --out "$2" "$1"
+    ) || exit 1
+}
+
+sign_bundle() {
+    local signer
+    signer=$(command -v jarsigner || true)
+    if [ -z "$signer" ]; then
+        echo "[aerium] FATAL: jarsigner not found" >&2
+        exit 1
+    fi
+    cp "$1" "$2"
+    (
+        set -a
+        . "$SCRIPT_DIR/keys/local.properties"
+        "$signer" -keystore "$SCRIPT_DIR/keys/test.jks" -storepass:env storePassword \
+            -keypass:env keyPassword "$2" "$keyAlias" > /dev/null
+        "$signer" -verify "$2" | grep -q 'jar verified'
+    ) || {
+        rm -f "$2"
+        echo "[aerium] FATAL: the bundle could not be signed" >&2
+        exit 1
+    }
+}

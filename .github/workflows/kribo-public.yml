@@ -1,0 +1,116 @@
+name: Kribo public ARM64 build
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/kribo-public.yml']
+  workflow_dispatch:
+    inputs:
+      resume_run_id:
+        description: 'Previous compatible run ID; blank starts fresh'
+        required: false
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: kribo-public-arm64
+  cancel-in-progress: false
+env:
+  AERIUM_FLAVOR: core
+  AERIUM_KIND: release
+  AERIUM_APK_BASE: kribo-test
+  KRIBO_EPHEMERAL_SIGNING: '1'
+  NINJA_JOBS: '2'
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check public runner and artifact access
+        run: |
+          set -euo pipefail
+          nproc
+          free -h
+          df -h
+          printf 'Public build artifact probe\n' > artifact-probe.txt
+      - name: Test artifact storage before expensive compile
+        uses: actions/upload-artifact@v4
+        with:
+          name: storage-probe
+          path: artifact-probe.txt
+          retention-days: 1
+          overwrite: true
+      - name: Checkout pinned public Aerium source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: aerium-browser/aerium-browser-core
+          ref: 7ee7928fb5126da1b9b9df63a9a437aa485e7088
+          path: _upstream
+          persist-credentials: false
+      - name: Reconstruct audited public build source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C _upstream rev-parse HEAD^{tree})" = a3d3556d11537f4c746ca0a060729088515a9a57
+          git -C _upstream archive HEAD | tar -x --exclude='.github/workflows' --exclude='README.md' --exclude='.gitignore'
+          rm -rf _upstream
+          cp -a overlay/. .
+          test "$(tr -d '[:space:]' < chromium.pin)" = 160.0.8195.6
+          grep -Fx 'chrome_public_manifest_package = "com.kribo.browser"' args.gn
+          bash -n build.sh
+          bash -n lib.sh
+          python3 tools/kribo_patch_preflight.py
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('.github/actions/stage/action.yml')
+          s=p.read_text()
+          anchor='    # The checkpoint alternates between two slots'
+          assert s.count(anchor)==1
+          guard="""    - name: Verify actual build disk capacity
+              if: inputs.finished != 'true'
+              shell: bash
+              run: |
+                set -euo pipefail
+                free -h
+                df -h chromium /
+                available=$(df -Pk chromium | awk 'NR==2 {print int($4/1024/1024)}')
+                echo "Available build disk: $available GiB"
+                if [ "$available" -lt 60 ]; then
+                  echo "::error::Less than 60 GiB available after disk cleanup; aborting before Chromium sync."
+                  exit 1
+                fi
+
+          """
+          p.write_text(s.replace(anchor,guard+anchor))
+          PY
+      - name: Validate checkpoint revision
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.resume_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.resume_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .head_sha)" = "$GITHUB_SHA"
+      - name: Build or resume one stage
+        id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: 'false'
+          from_artifact: ${{ github.event_name == 'workflow_dispatch' && inputs.resume_run_id != '' && 'auto' || 'never' }}
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: arm64
+      - name: Report build status
+        if: always()
+        env:
+          FINISHED: ${{ steps.stage.outputs.finished }}
+        run: |
+          if [[ "$FINISHED" == true ]]; then
+            echo "APK produced." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No completed APK. Inspect logs and surviving checkpoint before resuming." >> "$GITHUB_STEP_SUMMARY"
+          fi

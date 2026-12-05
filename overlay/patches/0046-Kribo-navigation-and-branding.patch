@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kribo contributors <kribo@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Add Kribo navigation policy and branding
+
+---
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -80,7 +80,10 @@
+ #include "chrome/browser/child_process_host_flags.h"
+ #include "chrome/browser/chrome_browser_main.h"
+ #include "chrome/browser/chrome_content_browser_client_binder_policies.h"
+-#include "chrome/browser/chrome_content_browser_client_navigation_throttles.h"
++#include "chrome/browser/chrome_content_browser_client_navigation_throttles.h"
++#include "content/public/browser/navigation_throttle.h"
++#include "content/public/browser/navigation_throttle_registry.h"
++#include "net/base/net_errors.h"
+ #include "chrome/browser/chrome_content_browser_client_parts.h"
+ #include "chrome/browser/content_settings/cookie_settings_factory.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+@@ -5854,10 +5857,40 @@
+   }
+ }
+ 
+-void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+-    content::NavigationThrottleRegistry& registry) {
+-  CreateAndAddChromeThrottlesForNavigation(registry);
+-}
++void ChromeContentBrowserClient::CreateThrottlesForNavigation(
++    content::NavigationThrottleRegistry& registry) {
++  CreateAndAddChromeThrottlesForNavigation(registry);
++#if BUILDFLAG(IS_ANDROID)
++  class KriboNavigationThrottle final : public content::NavigationThrottle {
++   public:
++    explicit KriboNavigationThrottle(content::NavigationThrottleRegistry& r)
++        : content::NavigationThrottle(r) {}
++    ThrottleCheckResult WillStartRequest() override { return CheckURL(); }
++    ThrottleCheckResult WillRedirectRequest() override { return CheckURL(); }
++    const char* GetNameForLogging() override { return "KriboNavigationThrottle"; }
++
++   private:
++    ThrottleCheckResult CheckURL() {
++      const GURL& target = navigation_handle()->GetURL();
++      if (!target.SchemeIsHTTPOrHTTPS())
++        return PROCEED;
++      if (target.SchemeIs("https") &&
++          (target.DomainIs("chess.com") ||
++           target.DomainIs("worldchess.com") ||
++           target.DomainIs("lichess.org") ||
++           target.host() == "accounts.google.com" ||
++           target.host() == "mail.google.com" ||
++           target.host() == "chromewebstore.google.com")) {
++        return PROCEED;
++      }
++      return ThrottleCheckResult(BLOCK_REQUEST, net::ERR_BLOCKED_BY_CLIENT);
++    }
++  };
++  if (registry.GetNavigationHandle().IsInMainFrame()) {
++    registry.AddThrottle(std::make_unique<KriboNavigationThrottle>(registry));
++  }
++#endif
++}
+ 
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+     content::NavigationThrottleRegistry& registry) {
+diff --git a/chrome/app/chromium_strings.grd b/chrome/app/chromium_strings.grd
+--- a/chrome/app/chromium_strings.grd
++++ b/chrome/app/chromium_strings.grd
+@@ -293,12 +293,12 @@
+           </message>
+         </then>
+         <else>
+-          <message name="IDS_PRODUCT_NAME" desc="The Chrome application name" translateable="false">
+-            Chromium
+-          </message>
+-          <message name="IDS_SHORT_PRODUCT_NAME" desc="The Chrome application short name." translateable="false">
+-            Chromium
+-          </message>
++          <message name="IDS_PRODUCT_NAME" desc="The Chrome application name" translateable="false">
++            Kribo
++          </message>
++          <message name="IDS_SHORT_PRODUCT_NAME" desc="The Chrome application short name." translateable="false">
++            Kribo
++          </message>
+         </else>
+       </if>
+       <message name="IDS_APP_MENU_YOUR_CHROME_HEADER" desc="Header title for the Your Chromium section in the main App Menu">
+diff --git a/chrome/browser/flags/android/java/src/org/chromium/chrome/browser/flags/ChromeFeatureList.java b/chrome/browser/flags/android/java/src/org/chromium/chrome/browser/flags/ChromeFeatureList.java
+--- a/chrome/browser/flags/android/java/src/org/chromium/chrome/browser/flags/ChromeFeatureList.java
++++ b/chrome/browser/flags/android/java/src/org/chromium/chrome/browser/flags/ChromeFeatureList.java
+@@ -1548,7 +1548,7 @@
+                     /* defaultValue= */ false,
+                     /* defaultValueInTests= */ BuildConfig.IS_DESKTOP_ANDROID);
+     public static final CachedFlag sUseWebUiNtpAndroid =
+-            newCachedFlag(USE_WEB_UI_NTP_ANDROID, BuildConfig.IS_DESKTOP_ANDROID);
++            newCachedFlag(USE_WEB_UI_NTP_ANDROID, false);
+     public static final CachedFlag sVirtualKeyboardLiveHeightOnceSettled =
+             newCachedFlag(VIRTUAL_KEYBOARD_LIVE_HEIGHT_ONCE_SETTLED, true);
+     public static final CachedFlag sVirtualKeyboardResizesContentTransientOvershootFix =
