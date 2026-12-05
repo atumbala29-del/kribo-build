@@ -70,21 +70,7 @@ jobs:
           s=p.read_text()
           anchor='    # The checkpoint alternates between two slots'
           assert s.count(anchor)==1
-          guard="""    - name: Verify actual build disk capacity
-              if: inputs.finished != 'true'
-              shell: bash
-              run: |
-                set -euo pipefail
-                free -h
-                df -h chromium /
-                available=$(df -Pk chromium | awk 'NR==2 {print int($4/1024/1024)}')
-                echo "Available build disk: $available GiB"
-                if [ "$available" -lt 60 ]; then
-                  echo "::error::Less than 60 GiB available after disk cleanup; aborting before Chromium sync."
-                  exit 1
-                fi
-
-          """
+          guard = "    - name: Verify actual build disk capacity\n      if: inputs.finished != 'true'\n      shell: bash\n      run: |\n        set -euo pipefail\n        free -h\n        df -h chromium /\n        available=$(df -Pk chromium | awk 'NR==2 {print int($4/1024/1024)}')\n        echo \"Available build disk: $available GiB\"\n        if [ \"$available\" -lt 60 ]; then\n          echo \"::error::Less than 60 GiB available after disk cleanup; aborting before Chromium sync.\"\n          exit 1\n        fi\n\n"
           p.write_text(s.replace(anchor,guard+anchor))
           PY
       - name: Validate checkpoint revision
