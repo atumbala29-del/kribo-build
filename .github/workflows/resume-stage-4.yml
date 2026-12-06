@@ -1,0 +1,32 @@
+name: Dispatch Kribo stage 4
+on:
+  push:
+    branches: [resume/stage-4-47619373498]
+    paths: ['.github/workflows/resume-stage-4.yml']
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: kribo-dispatch-47619373498
+  cancel-in-progress: false
+jobs:
+  resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Resume exact source from successful checkpoint
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$GH_REPO" = "atumbala29-del/kribo-build"
+          expected=f52df7cb8195d2c9e14634132900bca80ddfd718
+          previous=47619373498
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$expected"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$previous" --jq .head_sha)" = "$expected"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$previous" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/$previous/artifacts" --jq '.artifacts[] | select(.name=="build-artifact-android-arm64-b" and .expired==false) | .id' | grep -Fx 15987692114
+          gh workflow run kribo-public.yml --ref main -f resume_run_id="$previous"
+          echo "Dispatched stage 4 with checkpoint run $previous."
